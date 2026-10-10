@@ -12,7 +12,7 @@ pub fn fromSeed(seed: *const [4]u64) Fmc256 {
   var carry = if (v != 0) seed[3] else 1;
 
   var result: Fmc256 = undefined;
-  for (result.state[0..3], seed[0..3]) |*item, limb| {
+  inline for (result.state[0..3], seed[0..3]) |*item, limb| {
     const m = @as(u128, limb) * MUL + carry;
     item.* = @truncate(m);
     carry = @intCast(m >> 64);

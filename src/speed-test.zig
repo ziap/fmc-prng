@@ -132,7 +132,7 @@ fn monteCarloPI64(rng: anytype, count: u64) f64 {
 }
 
 fn binom(n: comptime_int) @Vector(n + 1, f64) {
-  var result: [n + 1]f64 = .{ 0} ** (n + 1);
+  var result: [n + 1]f64 = @splat(0);
   result[0] = 1;
   for (1..n + 1) |i| {
     for (0..i) |j| {
@@ -144,7 +144,7 @@ fn binom(n: comptime_int) @Vector(n + 1, f64) {
 }
 
 fn hammingWeight64(rng: anytype, count: u64) f64 {
-  var hit: [65]f64 = .{ 0 } ** 65;
+  var hit: [65]f64 = @splat(0);
 
   for (0..count) |_| {
     hit[@popCount(rng.next())] += 1;
@@ -208,7 +208,7 @@ pub fn main(init: std.process.Init) !void {
       writer.flush() catch return;
     }
 
-    writer.writeAll("-" ** 80 ++ "\n") catch return;
+    writer.writeAll(@as([80]u8, @splat('-')) ++ "\n") catch return;
     writer.flush() catch return;
   }
 }
