@@ -187,7 +187,7 @@ pub fn main(init: std.process.Init) !void {
     inline for (generators) |Rng| {
       var rng: Rng = undefined;
 
-      if (@hasField(Rng, "fromSeed")) {
+      if (@hasDecl(Rng, "fromSeed")) {
         rng = Rng.fromSeed(@ptrCast(&entropy_pool));
       } else {
         const rng_size = @sizeOf(Rng);

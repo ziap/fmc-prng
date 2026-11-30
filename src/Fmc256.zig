@@ -1,26 +1,42 @@
 const Fmc256 = @This();
 
 const MUL = 0xfff50ea19bd7a2c5;
+const MOD = (MUL << 192) - 1;
 const endian = @import("builtin").target.cpu.arch.endian();
 
 state: [4]u64,
 
+fn badState(self: *const Fmc256) bool {
+  const v = @as(u256, self.state[0])
+    | @as(u256, self.state[1]) << 64
+    | @as(u256, self.state[2]) << 128
+    | @as(u256, self.state[3]) << 192;
+
+  return v == 0 or v == MOD;
+}
+
 /// Constructs an RNG from a 256-bit seed, maps them into the algebraic ring
 pub fn fromSeed(seed: *const [4]u64) Fmc256 {
-  // Ensure non-zero state
-  const v: u256 = @bitCast(seed);
-  var carry = if (v != 0) seed[3] else 1;
+  var result: Fmc256 = .{ .state = seed.* };
+  var carry: u128 = result.state[3];
 
-  var result: Fmc256 = undefined;
-  inline for (result.state[0..3], seed[0..3]) |*item, limb| {
-    const m = @as(u128, limb) * MUL + carry;
-    item.* = @truncate(m);
-    carry = @intCast(m >> 64);
+  inline for (0..3) |i| {
+    carry += @as(u128, result.state[i]) * MUL;
+    const lo: u64 = @truncate(carry);
+
+    result.state[i] = lo;
+    result.state[comptime (i + 1) % 3] ^= lo;
+    result.state[comptime (i + 2) % 3] ^= lo;
+
+    carry >>= 64;
   }
-  result.state[3] = carry;
 
-  // Ensure state < MOD
-  _ = result.next();
+  result.state[3] = @truncate(carry);
+
+  if (result.badState()) {
+    result.state[0] ^= 1;
+  }
+
   return result;
 }
 
@@ -46,15 +62,20 @@ pub fn fromBytes(data: []const u8) Fmc256 {
     const chunk_ptr: *[step3]u8 = @ptrCast(&chunk);
     @memcpy(chunk_ptr, data[idx..idx + step3]);
 
-    var carry = state[3];
-    inline for (state[0..3], &chunk) |*item, x| {
+    var carry: u128 = state[3];
+    inline for (0..3, &chunk) |i, x| {
       const limb = if (comptime endian == .little) x else @byteSwap(x);
 
-      const m = @as(u128, item.*) * MUL + carry + limb;
-      item.* = @truncate(m);
-      carry = @intCast(m >> 64);
+      carry += @as(u128, state[i]) * MUL + limb;
+      const lo: u64 = @truncate(carry);
+
+      state[i] = lo;
+      state[comptime (i + 1) % 3] ^= lo;
+      state[comptime (i + 2) % 3] ^= lo;
+
+      carry >>= 64;
     }
-    state[3] = carry;
+    state[3] = @truncate(carry);
   }
 
   duff: switch ((data.len - idx) / step1) {
@@ -87,9 +108,11 @@ pub fn fromBytes(data: []const u8) Fmc256 {
     S.mix(&state, chunk);
   }
 
-  const v: u256 = @bitCast(state);
-  if (v == 0) state[0] = 1;
-  return .{ .state = state };
+  var rng: Fmc256 = .{ .state = state };
+  if (rng.badState()) {
+    rng.state[0] ^= 1;
+  }
+  return rng;
 }
 
 /// Generate the next 64-bit output from the generator and advance state by one
@@ -105,8 +128,6 @@ pub inline fn next(self: *Fmc256) u64 {
 
 pub const Jump = struct {
   /// The algorithm's implicit modulus: MUL * 2^192 - 1
-  const MOD = (MUL << 192) - 1;
-
   data: [4]u64,
 
   /// Montogomery style multiply-reduce routine, computes x*y*R^-1, R=2^320
