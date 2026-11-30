@@ -6,34 +6,35 @@ const endian = @import("builtin").target.cpu.arch.endian();
 
 state: [4]u64,
 
-fn badState(self: *const Fmc256) bool {
-  const v = @as(u256, self.state[0])
-    | @as(u256, self.state[1]) << 64
-    | @as(u256, self.state[2]) << 128
-    | @as(u256, self.state[3]) << 192;
-
-  return v == 0 or v == MOD;
-}
-
 /// Constructs an RNG from a 256-bit seed, maps them into the algebraic ring
 pub fn fromSeed(seed: *const [4]u64) Fmc256 {
   var result: Fmc256 = .{ .state = seed.* };
   var carry: u128 = result.state[3];
 
-  inline for (0..3) |i| {
-    carry += @as(u128, result.state[i]) * MUL;
-    const lo: u64 = @truncate(carry);
+  comptime var rc: u64 = MUL;
 
-    result.state[i] = lo;
-    result.state[comptime (i + 1) % 3] ^= lo;
-    result.state[comptime (i + 2) % 3] ^= lo;
+  inline for (0..2) |_| {
+    inline for (0..3) |i| {
+      comptime rc *%= MUL;
+      carry += @as(u128, result.state[i]) * MUL + comptime rc;
 
-    carry >>= 64;
+      const lo: u64 = @truncate(carry);
+
+      result.state[i] = lo;
+      result.state[comptime (i + 1) % 3] ^= lo;
+      result.state[comptime (i + 2) % 3] ^= lo;
+
+      carry >>= 64;
+    }
+    result.state[3] = @intCast(carry);
   }
 
-  result.state[3] = @truncate(carry);
+  const v = @as(u256, result.state[0])
+    | @as(u256, result.state[1]) << 64
+    | @as(u256, result.state[2]) << 128
+    | @as(u256, result.state[3]) << 192;
 
-  if (result.badState()) {
+  if (v == MOD) {
     result.state[0] ^= 1;
   }
 
@@ -75,7 +76,7 @@ pub fn fromBytes(data: []const u8) Fmc256 {
 
       carry >>= 64;
     }
-    state[3] = @truncate(carry);
+    state[3] = @intCast(carry);
   }
 
   duff: switch ((data.len - idx) / step1) {
@@ -108,11 +109,7 @@ pub fn fromBytes(data: []const u8) Fmc256 {
     S.mix(&state, chunk);
   }
 
-  var rng: Fmc256 = .{ .state = state };
-  if (rng.badState()) {
-    rng.state[0] ^= 1;
-  }
-  return rng;
+  return fromSeed(&state);
 }
 
 /// Generate the next 64-bit output from the generator and advance state by one
