@@ -46,9 +46,10 @@ pub fn fromBytes(data: []const u8) Fmc256 {
   const S = struct {
     inline fn mix(state: *[4]u64, chunk: u64) void {
       const m = @as(u128, state[0]) * MUL + state[3] + chunk;
-      state[0] = state[1];
-      state[1] = state[2];
-      state[2] = @truncate(m);
+      const lo: u64 = @truncate(m);
+      state[0] = state[1] ^ lo;
+      state[1] = state[2] ^ lo;
+      state[2] = lo;
       state[3] = @intCast(m >> 64);
     }
   };
