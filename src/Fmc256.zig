@@ -6,7 +6,7 @@ const endian = @import("builtin").target.cpu.arch.endian();
 
 state: [4]u64,
 
-/// Split a 256-bit integer into four 64-bit little-endian limbs.  
+/// Split a 256-bit integer into four 64-bit little-endian limbs.
 inline fn toParts(n: u256) [4]u64 {
   return .{
     @truncate(n),
@@ -28,35 +28,68 @@ const Hasher = struct {
     self.state[3] = @intCast(m >> 64);
   }
 
-  inline fn writeBytes(self: *Hasher, data: []const u8) void {
-    self.write(@intCast(data.len));
+  inline fn writeMul(self: *Hasher, x: *const [2]u64, m0: u64, m1: u64) void {
+    const xy = @as(u128, x[0] ^ m0) * @as(u128, x[1] ^ m1);
 
-    const step = @sizeOf(u64);
+    const m = (@as(u128, self.state[0]) * MUL + self.state[3]) +% xy;
+    const lo: u64 = @truncate(m);
+    self.state[0] = self.state[1] ^ lo;
+    self.state[1] = self.state[2] ^ lo;
+    self.state[2] = lo;
+    self.state[3] = @intCast(m >> 64);
+  }
+
+  inline fn writeBytes(self: *Hasher, data: []const u8) void {
+    const m0 = self.state[0] ^ @as(u64, @intCast(data.len));
+    const m1 = self.state[1] ^ @as(u64, @intCast(data.len));
+
+    self.state[0] = m0;
+    self.state[1] = m1;
+
+    const step2 = @sizeOf(u64) * 2;
     var idx: usize = 0;
 
-    while (idx + step <= data.len) : (idx += step) {
-      var chunk: u64 = undefined;
+    while (idx + step2 <= data.len) : (idx += step2) {
+      var chunk: [2]u64 = undefined;
+      const chunk_ptr: *[step2]u8 = @ptrCast(&chunk);
+      @memcpy(chunk_ptr, data[idx..idx + step2]);
 
-      const chunk_ptr: *[step]u8 = @ptrCast(&chunk);
-      @memcpy(chunk_ptr, data[idx..idx + step]);
+      if (comptime endian != .little) {
+        for (&chunk) |*limb| {
+          limb.* = @byteSwap(limb.*);
+        }
+      }
 
-      if (comptime endian != .little) chunk = @byteSwap(chunk);
-      self.write(chunk);
+      self.writeMul(&chunk, m0, m1);
     }
 
-    if (idx < data.len) {
-      var chunk: u64 = 0;
+    if (idx < data.len or data.len == 0) {
+      var chunk: [2]u64 = @splat(0);
+
+      const step1 = @sizeOf(u64);
+      if (idx + step1 <= data.len) {
+        const chunk_ptr: *[step1]u8 = @ptrCast(&chunk[0]);
+        @memcpy(chunk_ptr, data[idx..idx + step1]);
+
+        if (comptime endian != .little) {
+          chunk[0] = @byteSwap(chunk[0]);
+        }
+
+        idx += step1;
+      }
+
       duff: switch (data.len - idx) {
-        inline 1...(step - 1) => |x| {
+        inline 1...(step1 - 1) => |x| {
           const nx = comptime x - 1;
-          chunk = (chunk << 8) | data[idx + nx];
+          const shift = comptime (8 * nx);
+          chunk[1] |= @as(u64, data[idx + nx]) << shift;
           continue :duff nx;
         },
         inline 0 => {},
         else => unreachable,
       }
 
-      self.write(chunk);
+      self.writeMul(&chunk, m0, m1);
     }
   }
 
@@ -116,13 +149,13 @@ pub fn hash128(data: []const u8, key: [2]u64) [2]u64 {
     .state = .{
       Jump.default.data[0] ^ key[0],
       Jump.default.data[1] ^ key[1],
-      Jump.default.data[2] ^ key[0],
-      Jump.default.data[3] ^ key[1],
+      Jump.default.data[2],
+      Jump.default.data[3],
     },
   };
 
   hasher.writeBytes(data);
-  var rng: Fmc256 = .{ .state = hasher.finalize(3).* };
+  var rng: Fmc256 = .{ .state = hasher.finalize(2).* };
   return .{ rng.next(), rng.next() };
 }
 
