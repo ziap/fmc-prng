@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init) void {
   var stdout: std.Io.File.Writer = .init(.stdout(), init.io, &buffer);
   const writer = &stdout.interface;
 
-  var rng = Fmc256.fromBytes(&.{});
+  var rng = Fmc256.fromBytes(&.{ 42 });
   rng.jump(.default);
 
   const n = 1_000_000;

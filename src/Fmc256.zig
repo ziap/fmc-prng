@@ -6,111 +6,98 @@ const endian = @import("builtin").target.cpu.arch.endian();
 
 state: [4]u64,
 
-/// Constructs an RNG from a 256-bit seed, maps them into the algebraic ring
-pub fn fromSeed(seed: *const [4]u64) Fmc256 {
-  var result: Fmc256 = .{ .state = seed.* };
-  var carry: u128 = result.state[3];
+/// Split a 256-bit integer into four 64-bit little-endian limbs.  
+inline fn toParts(n: u256) [4]u64 {
+  return .{
+    @truncate(n),
+    @truncate(n >> 64),
+    @truncate(n >> 128),
+    @intCast(n >> 192),
+  };
+}
 
-  comptime var rc: u64 = MUL;
+const Hasher = struct {
+  state: [4]u64,
 
-  inline for (0..2) |_| {
-    inline for (0..3) |i| {
-      comptime rc *%= MUL;
-      carry += @as(u128, result.state[i]) * MUL + comptime rc;
+  inline fn write(self: *Hasher, chunk: u64) void {
+    const m = @as(u128, self.state[0]) * MUL + self.state[3] + chunk;
+    const lo: u64 = @truncate(m);
+    self.state[0] = self.state[1] ^ lo;
+    self.state[1] = self.state[2] ^ lo;
+    self.state[2] = lo;
+    self.state[3] = @intCast(m >> 64);
+  }
 
-      const lo: u64 = @truncate(carry);
+  inline fn writeBytes(self: *Hasher, data: []const u8) void {
+    self.write(@intCast(data.len));
 
-      result.state[i] = lo;
-      result.state[comptime (i + 1) % 3] ^= lo;
-      result.state[comptime (i + 2) % 3] ^= lo;
+    const step = @sizeOf(u64);
+    var idx: usize = 0;
 
-      carry >>= 64;
+    while (idx + step <= data.len) : (idx += step) {
+      var chunk: u64 = undefined;
+
+      const chunk_ptr: *[step]u8 = @ptrCast(&chunk);
+      @memcpy(chunk_ptr, data[idx..idx + step]);
+
+      if (comptime endian != .little) chunk = @byteSwap(chunk);
+      self.write(chunk);
     }
-    result.state[3] = @intCast(carry);
+
+    if (idx < data.len) {
+      var chunk: u64 = 0;
+      duff: switch (data.len - idx) {
+        inline 1...(step - 1) => |x| {
+          const nx = comptime x - 1;
+          chunk = (chunk << 8) | data[idx + nx];
+          continue :duff nx;
+        },
+        inline 0 => {},
+        else => unreachable,
+      }
+
+      self.write(chunk);
+    }
   }
 
-  const v = @as(u256, result.state[0])
-    | @as(u256, result.state[1]) << 64
-    | @as(u256, result.state[2]) << 128
-    | @as(u256, result.state[3]) << 192;
+  inline fn finalize(self: *Hasher, rounds: comptime_int) *const [4]u64 {
+    comptime var rc: u64 = MUL;
 
-  if (v == MOD) {
-    result.state[0] ^= 1;
+    inline for (0..rounds) |_| {
+      comptime rc *%= MUL;
+      self.write(comptime rc);
+    }
+
+    return &self.state;
   }
+};
 
-  return result;
+fn fromHasher(hasher: *Hasher) Fmc256 {
+  const state = hasher.finalize(6);
+
+  const v = @as(u256, state[0])
+    | @as(u256, state[1]) << 64
+    | @as(u256, state[2]) << 128
+    | @as(u256, state[3]) << 192;
+
+  return if (v == MOD) .{
+    .state = .{ 1, 0, 0, 0 },
+  } else .{
+    .state = state.*,
+  };
+}
+
+/// Constructs an RNG from a 256-bit seed
+pub fn fromSeed(seed: *const [4]u64) Fmc256 {
+  var hasher: Hasher = .{ .state = seed.* };
+  return fromHasher(&hasher);
 }
 
 /// Construct an RNG from an arbitrary length entropy sequence
 pub fn fromBytes(data: []const u8) Fmc256 {
-  const S = struct {
-    inline fn mix(state: *[4]u64, chunk: u64) void {
-      const m = @as(u128, state[0]) * MUL + state[3] + chunk;
-      const lo: u64 = @truncate(m);
-      state[0] = state[1] ^ lo;
-      state[1] = state[2] ^ lo;
-      state[2] = lo;
-      state[3] = @intCast(m >> 64);
-    }
-  };
-
-  var state: [4]u64 = @splat(0);
-  const step1 = @sizeOf(u64);
-  const step3 = 3 * step1;
-  var idx: usize = 0;
-
-  while (idx + step3 <= data.len) : (idx += step3) {
-    var chunk: [3]u64 = undefined;
-    const chunk_ptr: *[step3]u8 = @ptrCast(&chunk);
-    @memcpy(chunk_ptr, data[idx..idx + step3]);
-
-    var carry: u128 = state[3];
-    inline for (0..3, &chunk) |i, x| {
-      const limb = if (comptime endian == .little) x else @byteSwap(x);
-
-      carry += @as(u128, state[i]) * MUL + limb;
-      const lo: u64 = @truncate(carry);
-
-      state[i] = lo;
-      state[comptime (i + 1) % 3] ^= lo;
-      state[comptime (i + 2) % 3] ^= lo;
-
-      carry >>= 64;
-    }
-    state[3] = @intCast(carry);
-  }
-
-  duff: switch ((data.len - idx) / step1) {
-    inline 1...2 => |x| {
-      var chunk: u64 = undefined;
-      const chunk_ptr: *[step1]u8 = @ptrCast(&chunk);
-      @memcpy(chunk_ptr, data[idx..idx + step1]);
-      if (comptime endian != .little) chunk = @byteSwap(chunk);
-
-      S.mix(&state, chunk);
-      idx += step1;
-      continue :duff comptime x - 1;
-    },
-    inline 0 => {},
-    else => unreachable,
-  }
-
-  if (idx < data.len) {
-    var chunk: u64 = 0;
-    duff: switch (data.len - idx) {
-      inline 1...(step1 - 1) => |x| {
-        const nx = comptime x - 1;
-        chunk = (chunk << 8) | data[idx + nx];
-        continue :duff nx;
-      },
-      inline 0 => {},
-      else => unreachable,
-    }
-
-    S.mix(&state, chunk);
-  }
-
-  return fromSeed(&state);
+  var hasher: Hasher = .{ .state = Jump.default.data };
+  hasher.writeBytes(data);
+  return fromHasher(&hasher);
 }
 
 /// Generate the next 64-bit output from the generator and advance state by one
@@ -122,6 +109,21 @@ pub inline fn next(self: *Fmc256) u64 {
   self.state[2] = @truncate(m);
   self.state[3] = @intCast(m >> 64);
   return result;
+}
+
+pub fn hash128(data: []const u8, key: [2]u64) [2]u64 {
+  var hasher: Hasher = .{
+    .state = .{
+      Jump.default.data[0] ^ key[0],
+      Jump.default.data[1] ^ key[1],
+      Jump.default.data[2] ^ key[0],
+      Jump.default.data[3] ^ key[1],
+    },
+  };
+
+  hasher.writeBytes(data);
+  var rng: Fmc256 = .{ .state = hasher.finalize(3).* };
+  return .{ rng.next(), rng.next() };
 }
 
 pub const Jump = struct {
@@ -160,16 +162,6 @@ pub const Jump = struct {
     }
 
     return state;
-  }
-
-  /// Split a 256-bit integer into four 64-bit little-endian limbs.  
-  fn toParts(n: u256) [4]u64 {
-    return .{
-      @truncate(n),
-      @truncate(n >> 64),
-      @truncate(n >> 128),
-      @intCast(n >> 192),
-    };
   }
 
   /// Compute the jump multiplier multiplied by R that corresponds to advancing
